@@ -224,8 +224,10 @@ struct DiaBrowserTests {
     }
 
     /// Compile only, never run: a syntax error in the generated AppleScript would otherwise surface only at toggle time.
-    @Test func generatedAppleScriptCompiles() throws {
-        try #require(FileManager.default.fileExists(atPath: "/Applications/Dia.app"), "Dia is needed to resolve its terminology")
+    /// Skipped, not failed, on a Mac without Dia: its terminology is needed to compile the script.
+    @Test(.enabled(if: FileManager.default.fileExists(atPath: "/Applications/Dia.app"), "Dia is needed to resolve its terminology"),
+          .cleansUpScratch)
+    func generatedAppleScriptCompiles() throws {
         let dir = try makeTempDir("osa")
         for source in [DiaBrowser.appleScript(url: "chrome://net-internals/#dns", buttonText: "clear host cache"),
                        DiaBrowser.appleScript(url: "dia://net-internals/#sockets", buttonText: "flush socket pools")] {
@@ -243,6 +245,7 @@ struct DiaBrowserTests {
 }
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct SetGroupResultTests {
     @Test func setGroupReportsSuccessAndFailure() async throws {
         let line = HostLine(ip: "10.0.0.1", hostname: "x.com")

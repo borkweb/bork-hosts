@@ -3,6 +3,7 @@ import Testing
 @testable import HostsCore
 
 /// None of these tests asks macOS for authorization or touches the real hosts file.
+@Suite(.cleansUpScratch)
 struct AuthorizationWriterTests {
     private func run(_ invocation: AuthorizationWriter.Invocation) throws -> String {
         let p = Process()
@@ -17,11 +18,12 @@ struct AuthorizationWriterTests {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private func invocation(dir: URL, target: URL, newText: String, currentText: String, expectedCurrent: String? = nil, expectedNew: String? = nil) throws -> AuthorizationWriter.Invocation {
+    /// Stale and tampered exits are the apply script's own (`ApplyScriptTests`); the wrapper only passes them through.
+    private func invocation(dir: URL, target: URL, newText: String, currentText: String) throws -> AuthorizationWriter.Invocation {
         let file = try WriterSupport.createContentFile(newText, in: dir)
         return AuthorizationWriter.invocation(newContentFile: file.path,
-                                              expectedCurrentSHA256: expectedCurrent ?? sha256Hex(currentText),
-                                              expectedNewSHA256: expectedNew ?? sha256Hex(newText),
+                                              expectedCurrentSHA256: sha256Hex(currentText),
+                                              expectedNewSHA256: sha256Hex(newText),
                                               target: target.path, flushDNS: false)
     }
 
@@ -48,24 +50,6 @@ struct AuthorizationWriterTests {
         let outcome = try #require(AuthorizationWriter.parseOutcome(output))
         #expect(outcome.status == 0)
         #expect(try readText(target) == new)
-    }
-
-    @Test func wrapperReportsStaleAsExit3AndLeavesFileAlone() throws {
-        let dir = try makeTempDir("authw")
-        let old = "127.0.0.1 localhost\n"
-        let target = try makeHostsFile(in: dir, old)
-        let output = try run(try invocation(dir: dir, target: target, newText: "x\n", currentText: old, expectedCurrent: sha256Hex("something else\n")))
-        #expect(AuthorizationWriter.parseOutcome(output)?.status == ApplyScript.exitStale)
-        #expect(try readText(target) == old)
-    }
-
-    @Test func wrapperReportsTamperedContentAsExit4() throws {
-        let dir = try makeTempDir("authw")
-        let old = "127.0.0.1 localhost\n"
-        let target = try makeHostsFile(in: dir, old)
-        let output = try run(try invocation(dir: dir, target: target, newText: "x\n", currentText: old, expectedNew: sha256Hex("not x\n")))
-        #expect(AuthorizationWriter.parseOutcome(output)?.status == ApplyScript.exitContentTampered)
-        #expect(try readText(target) == old)
     }
 
     @Test func parseOutcomeUsesTheLastMarkerLineAndKeepsEarlierOutput() {

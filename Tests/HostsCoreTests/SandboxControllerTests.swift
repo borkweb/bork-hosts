@@ -38,16 +38,12 @@ struct FakeExtras: SandboxMCPRouting, SandboxRemoteRunning, SandboxVerifying {
 }
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct SandboxControllerTests {
     let main = HostGroup(name: "sandbox", lines: [HostLine(ip: "10.0.0.1", hostname: "a.example.com")])
     let api = HostGroup(name: "sandbox api", lines: [HostLine(ip: "10.0.0.1", hostname: "api.example.com")])
 
-    func defaults() -> UserDefaults {
-        let suite = "bork-test-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: suite)!
-        d.removePersistentDomain(forName: suite)
-        return d
-    }
+    func defaults() -> UserDefaults { makeDefaults() }
 
     struct Rig {
         var model: AppModel
@@ -189,7 +185,8 @@ struct SandboxControllerTests {
         #expect(!second.controller.includeAPI)
     }
 
-    @Test func aSecondRunIsIgnoredWhileOneIsRunning() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aSecondRunIsIgnoredWhileOneIsRunning() async throws {
         let gate = Gate()
         let r = try await rig(writer: { url, dir in GatedWriter(inner: LocalScriptWriter(target: url, tempDirectory: dir), gate: gate) })
         let first = Task { await r.controller.setEnabled(true) }

@@ -2,6 +2,18 @@ import Foundation
 import Testing
 @testable import HostsCore
 
+/// BEGIN lines that are almost a marker but are not. Each is also tried as an END line.
+let nearMissMarkers: [String] = [
+    " # BEGIN: bork-hosts", "\t# BEGIN: bork-hosts", "#BEGIN: bork-hosts", "## BEGIN: bork-hosts", "# begin: bork-hosts",
+    "# BEGIN:  bork-hosts", "# BEGIN: bork-hosts x", "# BEGIN: bork-hosts#", "# BEGIN: bork-hosts-2", "1.1.1.1 # BEGIN: bork-hosts",
+    "# BEGIN: bork-host", "# BEGIN: bork-hosts\u{301}", "# BEGIN: bork-hosts\u{A0}", "# BEGIN: bork-hosts\u{2003}",
+]
+
+/// The decoy as written, then as an END line.
+func decoyForms(_ decoy: String) -> [String] {
+    [decoy, decoy.replacingOccurrences(of: "BEGIN", with: "END").replacingOccurrences(of: "begin", with: "end")]
+}
+
 /// Marker matching, damage detection and the outside-line query (document level, no I/O).
 struct ManagedBlockMarkerTests {
     let a = HostLine(ip: "1.1.1.1", hostname: "a")
@@ -27,13 +39,9 @@ struct ManagedBlockMarkerTests {
         #expect(d.text == t)
     }
 
-    @Test(arguments: [
-        " # BEGIN: bork-hosts", "\t# BEGIN: bork-hosts", "#BEGIN: bork-hosts", "## BEGIN: bork-hosts", "# begin: bork-hosts",
-        "# BEGIN:  bork-hosts", "# BEGIN: bork-hosts x", "# BEGIN: bork-hosts#", "# BEGIN: bork-hosts-2", "1.1.1.1 # BEGIN: bork-hosts",
-        "# BEGIN: bork-host", "# BEGIN: bork-hosts\u{301}", "# BEGIN: bork-hosts\u{A0}", "# BEGIN: bork-hosts\u{2003}",
-    ])
+    @Test(arguments: nearMissMarkers)
     func nearMissMarkersAreNeitherMarkersNorDamage(_ decoy: String) {
-        for form in [decoy, decoy.replacingOccurrences(of: "BEGIN", with: "END").replacingOccurrences(of: "begin", with: "end")] {
+        for form in decoyForms(decoy) {
             // A lone decoy on either side of a line that would be inside a block: there is no block.
             let t = form + "\n1.1.1.1 a\n"
             let d = HostsDocument(t)

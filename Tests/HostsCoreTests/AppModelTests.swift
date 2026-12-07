@@ -11,6 +11,8 @@ struct ModelEnv {
     var store: GroupStore
 }
 
+/// The default writer puts the bytes straight into the temp hosts file, with no shell. Tests that need the real apply
+/// script pass `LocalScriptWriter` themselves.
 @MainActor
 func makeEnv(hosts: String? = sampleHosts, writer: ((URL, URL) -> HostsWriter)? = nil, groups: [HostGroup]? = nil) throws -> ModelEnv {
     let dir = try makeTempDir("model")
@@ -18,7 +20,7 @@ func makeEnv(hosts: String? = sampleHosts, writer: ((URL, URL) -> HostsWriter)? 
     if let hosts { try Data(hosts.utf8).write(to: hostsURL) }
     let backups = dir.appendingPathComponent("backups")
     let storeURL = dir.appendingPathComponent("support/groups.json")
-    let w = writer?(hostsURL, dir) ?? LocalScriptWriter(target: hostsURL, tempDirectory: dir)
+    let w = writer?(hostsURL, dir) ?? DirectWriter(target: hostsURL)
     let store = GroupStore(fileURL: storeURL)
     if let groups { try store.save(groups) }
     return ModelEnv(dir: dir, hostsURL: hostsURL, storeURL: storeURL, backups: backups,
@@ -26,6 +28,7 @@ func makeEnv(hosts: String? = sampleHosts, writer: ((URL, URL) -> HostsWriter)? 
 }
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct AppModelTests {
     let x1 = HostLine(ip: "10.0.0.1", hostname: "x.com")
     let y1 = HostLine(ip: "10.0.0.1", hostname: "y.com")
@@ -125,7 +128,7 @@ struct AppModelTests {
     }
 
     @Test func setLineWithRealWriterUpdatesDocument() async throws {
-        let env = try makeEnv(groups: [HostGroup(name: "G", lines: [x1])])
+        let env = try makeEnv(writer: { url, dir in LocalScriptWriter(target: url, tempDirectory: dir) }, groups: [HostGroup(name: "G", lines: [x1])])
         let m = model(env)
         await m.reload()
         await m.setLine(x1, enabled: true)
@@ -248,7 +251,9 @@ struct AppModelTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: supportDir.path) }
         let m = model(env)
         await m.reload()
-        await #expect(throws: (any Error).self) { try await m.addGroup(name: "G", input: "10.0.0.1 x.com") }
+        await #expect(throws: CocoaError.self, "the store's own write error, not a validation or hosts error") {
+            try await m.addGroup(name: "G", input: "10.0.0.1 x.com")
+        }
         #expect(w.calls.isEmpty && m.groups.isEmpty)
     }
 
@@ -293,16 +298,29 @@ struct AppModelTests {
         #expect(m.lineState(m.groups[0].lines[0]) == .missing, "reload shows the true file state, not a silent split brain")
     }
 
-    @Test func editLineToConflictTurnsOtherOff() async throws {
+    func conflictEnv() throws -> (ModelEnv, HostLine) {
         let other = HostLine(ip: "10.0.0.9", hostname: "x.com")
         let env = try makeEnv(hosts: "127.0.0.1 localhost\n" + blk("10.0.0.1 x.com\n10.0.0.9 x.com\n"),
                               groups: [HostGroup(name: "A", lines: [HostLine(id: x1.id, ip: "10.0.0.1", hostname: "x.com")]), HostGroup(name: "O", lines: [other])])
+        return (env, other)
+    }
+
+    @Test func editLineToAPairInAnotherGroupIsRefusedAndTheFileIsUntouched() async throws {
+        let (env, _) = try conflictEnv()
+        let before = try readText(env.hostsURL)
+        let m = model(env)
+        await m.reload()
+        let ok = await m.editLine(x1.id, ip: "10.0.0.9", hostname: "x.com")
+        #expect(!ok)
+        #expect(m.errorMessage == AddInputError.alreadyInGroup(pair: "10.0.0.9 x.com", group: "O").localizedDescription)
+        #expect(try readText(env.hostsURL) == before)
+    }
+
+    @Test func editLineToConflictTurnsOtherOff() async throws {
+        let (env, other) = try conflictEnv()
         let m = model(env)
         await m.reload()
         #expect(m.conflictIDs.count == 2)
-        await m.editLine(x1.id, ip: "10.0.0.9", hostname: "x.com")
-        // Same pair as the other group's line is refused (D7); the file is untouched.
-        #expect(m.errorMessage != nil)
         await m.editLine(x1.id, ip: "10.0.0.8", hostname: "x.com")
         #expect(m.lineState(other) == .off)
         #expect(m.conflictIDs.isEmpty)
@@ -324,8 +342,8 @@ struct AppModelTests {
         let m = model(env)
         await m.reload()
         let gid = m.groups[0].id
-        await #expect(throws: AddInputError.self) { try await m.addLine(to: gid, ip: "", hostname: "a.com") }
-        await #expect(throws: AddInputError.self) { try await m.addLine(to: gid, ip: "1.1.1.1", hostname: "a b") }
+        await #expect(throws: AddInputError.invalidLine(number: 1, text: "a.com")) { try await m.addLine(to: gid, ip: "", hostname: "a.com") }
+        await #expect(throws: AddInputError.invalidLine(number: 1, text: "1.1.1.1 a b")) { try await m.addLine(to: gid, ip: "1.1.1.1", hostname: "a b") }
         await #expect(throws: AddInputError.conflictingHostname("x.com")) { try await m.addLine(to: gid, ip: "10.0.0.2", hostname: "x.com") }
         await #expect(throws: AddInputError.alreadyInGroup(pair: "10.0.0.1 o.com", group: "O")) { try await m.addLine(to: gid, ip: "10.0.0.1", hostname: "o.com") }
         await #expect(throws: AddInputError.reservedHostname("broadcasthost")) { try await m.addLine(to: gid, ip: "255.255.255.255", hostname: "broadcasthost") }
@@ -385,8 +403,16 @@ struct AppModelTests {
         await m2.reload()
         #expect(m2.groups.map(\.name) == ["Renamed"])
         #expect(m2.groups == m1.groups)
-        await m2.renameGroup(m2.groups[0].id, to: "  ")
-        #expect(m2.groups[0].name == "Renamed" && m2.errorMessage != nil)
+    }
+
+    @Test func aBlankRenameIsRefusedAndKeepsTheName() async throws {
+        let env = try makeEnv(groups: [HostGroup(name: "Keep", lines: [x1])])
+        let m = model(env)
+        await m.reload()
+        await m.renameGroup(m.groups[0].id, to: "  ")
+        #expect(m.groups[0].name == "Keep")
+        #expect(m.errorMessage == AddInputError.blankName.localizedDescription)
+        #expect(try env.store.load()[0].name == "Keep")
     }
 
     // MARK: Injection and failures
@@ -432,29 +458,20 @@ struct AppModelTests {
         #expect(m.errorMessage != nil && w.calls.isEmpty)
     }
 
-    @Test func writerFailureSetsErrorAndRealOsascriptPathMissingSurvives() async throws {
-        let env = try makeEnv(groups: [HostGroup(name: "G", lines: [x1])])
-        let m1 = model(env)
-        await m1.reload()
+    @Test func writerFailureSetsErrorAndLeavesTheFile() async throws {
         let failing = FakeWriter(results: [.failure(.failed("disk on fire"))])
-        let svc = HostsService(hostsURL: env.hostsURL, writer: failing, backups: BackupManager(directory: env.backups))
-        let m = AppModel(service: svc, store: env.store)
+        let env = try makeEnv(writer: { _, _ in failing }, groups: [HostGroup(name: "G", lines: [x1])])
+        let m = model(env)
         await m.reload()
         await m.setLine(x1, enabled: true)
         #expect(m.errorMessage == "disk on fire")
-
-        let badOsa = OsascriptWriter(target: env.hostsURL, flushDNS: false, elevated: true, tempDirectory: env.dir, osascriptPath: "/nonexistent/osascript")
-        let svc2 = HostsService(hostsURL: env.hostsURL, writer: badOsa, backups: BackupManager(directory: env.backups))
-        let m2 = AppModel(service: svc2, store: env.store)
-        await m2.reload()
-        await m2.setLine(x1, enabled: true)
-        #expect(m2.errorMessage != nil)
         #expect(try readText(env.hostsURL) == sampleHosts)
     }
 
     // MARK: Serialization (criterion 33)
 
-    @Test func reloadWaitsForInFlightWriteAndFinalDocumentIsPostWrite() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func reloadWaitsForInFlightWriteAndFinalDocumentIsPostWrite() async throws {
         let gate = Gate()
         let env = try makeEnv(writer: { url, dir in GatedWriter(inner: LocalScriptWriter(target: url, tempDirectory: dir), gate: gate) },
                               groups: [HostGroup(name: "G", lines: [x1])])
@@ -474,7 +491,8 @@ struct AppModelTests {
         #expect(try readText(env.hostsURL).contains("10.0.0.1 x.com\n"))
     }
 
-    @Test func secondToggleWhileFirstInFlightIsQueuedWithOneWriteEach() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func secondToggleWhileFirstInFlightIsQueuedWithOneWriteEach() async throws {
         let gate = Gate()
         let counting = FakeWriter()
         let env = try makeEnv(writer: { url, dir in
@@ -496,7 +514,8 @@ struct AppModelTests {
 
     // MARK: Corrective slice
 
-    @Test func renameDuringInFlightEditIsNotLost() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func renameDuringInFlightEditIsNotLost() async throws {
         let gate = Gate()
         let env = try makeEnv(hosts: "127.0.0.1 localhost\n" + blk("10.0.0.1 x.com\n"),
                               writer: { url, dir in GatedWriter(inner: LocalScriptWriter(target: url, tempDirectory: dir), gate: gate) },
@@ -588,7 +607,8 @@ struct AppModelTests {
         #expect(m.errorMessage == nil)
     }
 
-    @Test func focusReloadQueuedBehindFailingWriteKeepsTheFailureBanner() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func focusReloadQueuedBehindFailingWriteKeepsTheFailureBanner() async throws {
         let gate = Gate()
         let w = FakeWriter(results: [.failure(.failed("late failure"))]) { _, _ in await gate.wait() }
         let env = try makeEnv(writer: { _, _ in w }, groups: [HostGroup(name: "G", lines: [x1])])
@@ -621,7 +641,8 @@ struct AppModelTests {
     @Test(arguments: [1, 2, 3] as [UInt64])
     func oneIPPerHostnameHoldsAfterEveryOperation(_ seed: UInt64) async throws {
         var rng = SeededRandom(seed: seed)
-        let env = try makeEnv(hosts: "127.0.0.1 localhost\n# banner\n")
+        // Only the resulting bytes matter here, so no shell per write.
+        let env = try makeEnv(hosts: "127.0.0.1 localhost\n# banner\n", writer: { url, _ in DirectWriter(target: url) })
         let m = model(env)
         await m.reload()
         let hosts = ["a.com", "b.com", "c.com"]

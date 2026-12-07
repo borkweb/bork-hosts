@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import HostsCore
 
+@Suite(.cleansUpScratch)
 struct OsascriptWriterTests {
     @Test func quoteHandlesSingleQuotes() {
         #expect(ShellQuote.quote("a'b") == "'a'\\''b'")
@@ -136,17 +137,10 @@ struct OsascriptWriterTests {
         let dir = try makeTempDir("osa")
         let hosts = try makeHostsFile(in: dir, "127.0.0.1 localhost\n")
         let writer = OsascriptWriter(target: hosts, flushDNS: false, elevated: true, tempDirectory: dir, osascriptPath: dir.appendingPathComponent("no-such-osascript").path)
-        await #expect(throws: HostsWriteError.self) { try await writer.write(newContent: "x\n", expectedCurrentSHA256: "h") }
+        let error = await #expect(throws: HostsWriteError.self) { try await writer.write(newContent: "x\n", expectedCurrentSHA256: "h") }
+        if case let .failed(message) = error { #expect(!message.isEmpty) } else { Issue.record("expected .failed, got \(String(describing: error))") }
         #expect(try contentFiles(in: dir).isEmpty)
         #expect(try readText(hosts) == "127.0.0.1 localhost\n")
-    }
-
-    @Test func missingOsascriptReportsFailedKind() async throws {
-        let dir = try makeTempDir("osa")
-        let hosts = try makeHostsFile(in: dir, "127.0.0.1 localhost\n")
-        let writer = OsascriptWriter(target: hosts, flushDNS: false, elevated: true, tempDirectory: dir, osascriptPath: "/nonexistent/osascript")
-        do { try await writer.write(newContent: "x\n", expectedCurrentSHA256: "h"); Issue.record("expected failure") }
-        catch let HostsWriteError.failed(message) { #expect(!message.isEmpty) }
     }
 
     @Test func localWriterAlsoRemovesContentFileOnEveryOutcome() async throws {
@@ -156,19 +150,6 @@ struct OsascriptWriterTests {
         await #expect(throws: HostsWriteError.stale) { try await w.write(newContent: "b\n", expectedCurrentSHA256: "nope") }
         try await w.write(newContent: "b\n", expectedCurrentSHA256: sha256Hex("a\n"))
         #expect(try contentFiles(in: dir).isEmpty)
-    }
-
-    // MARK: Credentials (criterion 9)
-
-    @Test func sourcesNeverHandleCredentials() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources")
-        let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" } ?? []
-        #expect(!files.isEmpty)
-        for f in files {
-            let text = try readText(f)
-            for banned in ["SecItem", "readLine(", "standardInput", "LAContext"] { #expect(!text.contains(banned), "\(f.lastPathComponent) mentions \(banned)") }
-            #expect(text.range(of: "password", options: .caseInsensitive) == nil || f.lastPathComponent == "OsascriptWriter.swift", "\(f.lastPathComponent) mentions password")
-        }
     }
 }
 

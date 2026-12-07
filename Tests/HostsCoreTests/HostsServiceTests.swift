@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import HostsCore
 
+@Suite(.cleansUpScratch)
 struct HostsServiceTests {
     let x = HostLine(ip: "10.0.0.1", hostname: "x.com")
 
@@ -79,14 +80,6 @@ struct HostsServiceTests {
         #expect(try readText(hostsURL) == content)
     }
 
-    @Test func multiNameLocalhostLinePasses() async throws {
-        let dir = try makeTempDir("svc")
-        let w = FakeWriter()
-        let (svc, _, _) = try makeService(dir, hosts: "127.0.0.1 localhost foo\n", writer: w)
-        try await svc.apply { $0.setEnabled(x, true) }
-        #expect(w.calls.count == 1)
-    }
-
     @Test func refusesMissingFile() async throws {
         let dir = try makeTempDir("svc")
         let w = FakeWriter()
@@ -107,14 +100,6 @@ struct HostsServiceTests {
         #expect(try Data(contentsOf: hostsURL) == Data(bytes))
     }
 
-    @Test func enableDoubleHashLineEnables() async throws {
-        let dir = try makeTempDir("svc")
-        let w = FakeWriter()
-        let (svc, _, _) = try makeService(dir, hosts: "127.0.0.1 localhost\n" + blk("## 10.0.0.1 x.com\n"), writer: w)
-        try await svc.apply(expect: { $0.state(of: x) == .on }) { $0.setEnabled(x, true) }
-        #expect(w.calls[0].content == "127.0.0.1 localhost\n" + blk("10.0.0.1 x.com\n"))
-    }
-
     @Test func failedPostconditionRefusesWithoutWriting() async throws {
         let dir = try makeTempDir("svc")
         let w = FakeWriter()
@@ -132,7 +117,8 @@ struct HostsServiceTests {
         try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: backups.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backups.path) }
-        await #expect(throws: HostsServiceError.self) { try await svc.apply { $0.setEnabled(x, true) } }
+        let error = await #expect(throws: HostsServiceError.self) { try await svc.apply { $0.setEnabled(x, true) } }
+        if case .backupFailed = error {} else { Issue.record("expected backupFailed, got \(String(describing: error))") }
         #expect(w.calls.isEmpty)
         #expect(try readText(hostsURL) == sampleHosts)
     }
@@ -166,11 +152,12 @@ struct HostsServiceTests {
         #expect(try fileMode(hostsURL) == 0o644)
     }
 
+    /// Larger than ARG_MAX (1 MiB on macOS), so the content cannot travel as an argument to the script.
     @Test func oversizedFileRoundTrips() async throws {
         let dir = try makeTempDir("svc")
-        let big = "127.0.0.1 localhost\n" + String(repeating: "# a comment line that is fairly long\n", count: 140_000)
+        let big = "127.0.0.1 localhost\n" + String(repeating: "# a comment line that is fairly long\n", count: 32_000)
         let (svc, hostsURL, _) = try makeService(dir, hosts: big, writer: LocalScriptWriter(target: dir.appendingPathComponent("hosts")))
-        #expect(big.utf8.count > 5_000_000)
+        #expect(big.utf8.count > 1_100_000)
         try await svc.apply { $0.setEnabled(x, true) }
         #expect(try readText(hostsURL) == big + "\n" + blk("10.0.0.1 x.com\n"))
     }

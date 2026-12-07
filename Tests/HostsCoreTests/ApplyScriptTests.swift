@@ -16,6 +16,39 @@ final class Collector: @unchecked Sendable {
     var all: [String] { lock.lock(); defer { lock.unlock() }; return items }
 }
 
+/// Stand-ins for the two DNS flush tools: each logs its arguments and fails. The apply script is pointed at them by
+/// replacing the absolute paths in its source, so a test never runs the real tools.
+struct FlushStubs {
+    let dscacheutil: String
+    let killall: String
+    let log: URL
+
+    init(in dir: URL) throws {
+        let folder = dir.appendingPathComponent("stubs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        log = dir.appendingPathComponent("flush.log")
+        var paths: [String] = []
+        for name in ["dscacheutil", "killall"] {
+            let url = folder.appendingPathComponent(name)
+            try Data("#!/bin/sh\necho \"\(name) $*\" >> '\(log.path)'\nexit 1\n".utf8).write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+            paths.append(url.path)
+        }
+        dscacheutil = paths[0]
+        killall = paths[1]
+    }
+
+    var source: String {
+        ApplyScript.source.replacingOccurrences(of: "/usr/bin/dscacheutil", with: dscacheutil)
+            .replacingOccurrences(of: "/usr/bin/killall", with: killall)
+    }
+
+    func calls() -> [String] {
+        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    }
+}
+
+@Suite(.cleansUpScratch)
 struct ApplyScriptTests {
     let old = "127.0.0.1 localhost\n# caf\u{E9} \u{2603}\r\n1.1.1.1 a\n"
     let new = "127.0.0.1 localhost\n# caf\u{E9} \u{2603}\r\n# 1.1.1.1 a\n"
@@ -86,8 +119,8 @@ struct ApplyScriptTests {
         #expect(try readText(hosts) == old)
     }
 
-    @Test(arguments: [("a\r\nb\r\n", false), ("caf\u{E9} \u{2603}\n", false), ("", false), ("x", true)])
-    func scriptAcceptsSwiftComputedHash(_ content: String, _ unused: Bool) async throws {
+    @Test(arguments: ["a\r\nb\r\n", "caf\u{E9} \u{2603}\n", "", "x"])
+    func scriptAcceptsSwiftComputedHash(_ content: String) async throws {
         let dir = try makeTempDir("script")
         let hosts = try makeHostsFile(in: dir, old)
         try await LocalScriptWriter(target: hosts).write(newContent: content, expectedCurrentSHA256: sha256Hex(old))
@@ -129,51 +162,56 @@ struct ApplyScriptTests {
         #expect(!r.stderr.contains("dscacheutil") && !r.stderr.contains("killall"))
     }
 
-    @Test func flushFlagOneUsesAbsolutePathsAndToleratesFailure() throws {
-        let r = try traceRun(flush: true)
-        #expect(r.status == 0)
-        #expect(r.stderr.contains("/usr/bin/dscacheutil -flushcache"))
-        #expect(r.stderr.contains("/usr/bin/killall -HUP mDNSResponder"))
+    @Test func flushCommandsUseAbsolutePaths() {
+        #expect(ApplyScript.source.contains("/usr/bin/dscacheutil -flushcache || true"))
+        #expect(ApplyScript.source.contains("/usr/bin/killall -HUP mDNSResponder || true"))
     }
 
-    @Test func flushNeverRunsOnStaleOrTamperedPaths() throws {
+    /// The flush tools are stand-ins that fail, so no real DNS command runs and a failed flush must not fail the write.
+    @Test func flushFlagOneRunsBothCommandsAndToleratesTheirFailure() throws {
         let dir = try makeTempDir("script")
+        let stubs = try FlushStubs(in: dir)
+        let r = try traceRun(flush: true, in: dir, source: stubs.source)
+        #expect(r.status == 0)
+        #expect(r.stderr.contains("\(stubs.dscacheutil) -flushcache"))
+        #expect(r.stderr.contains("\(stubs.killall) -HUP mDNSResponder"))
+        #expect(stubs.calls() == ["dscacheutil -flushcache", "killall -HUP mDNSResponder"])
+    }
+
+    @Test func refusalsNeverSyncRenameOrFlush() throws {
+        let dir = try makeTempDir("script")
+        let stubs = try FlushStubs(in: dir)
         let hosts = try makeHostsFile(in: dir, old)
         let content = dir.appendingPathComponent("content")
         try Data(new.utf8).write(to: content)
-        let stale = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: "bad", expectedNew: sha256Hex(new), flush: true, xtrace: true)
-        let tampered = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: sha256Hex(old), expectedNew: "bad", flush: true, xtrace: true)
+        let stale = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: "bad", expectedNew: sha256Hex(new),
+                                       flush: true, xtrace: true, source: stubs.source)
+        let tampered = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: sha256Hex(old), expectedNew: "bad",
+                                          flush: true, xtrace: true, source: stubs.source)
         for r in [stale, tampered] {
             #expect(r.status != 0)
             #expect(!r.stderr.contains("dscacheutil") && !r.stderr.contains("killall"))
+            #expect(!r.stderr.contains("/bin/sync") && !r.stderr.contains("/bin/mv"))
         }
+        #expect(stubs.calls().isEmpty)
+        #expect(try readText(hosts) == old)
     }
 
-    @Test func dataIsSyncedBeforeTheRenameAndNeverOnRefusals() throws {
+    @Test func dataIsSyncedBeforeTheRename() throws {
         let ok = try traceRun(flush: false)
         let lines = ok.stderr.split(separator: "\n").map(String.init)
         let sync = try #require(lines.firstIndex { $0.contains("/bin/sync") }, "no /bin/sync in the trace")
         let mv = try #require(lines.firstIndex { $0.contains("/bin/mv ") })
         #expect(sync < mv, "the new data must be flushed to disk before the rename")
-
-        let dir = try makeTempDir("script")
-        let hosts = try makeHostsFile(in: dir, old)
-        let content = dir.appendingPathComponent("content")
-        try Data(new.utf8).write(to: content)
-        let stale = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: "bad", expectedNew: sha256Hex(new), xtrace: true)
-        let tampered = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: sha256Hex(old), expectedNew: "bad", xtrace: true)
-        for r in [stale, tampered] {
-            #expect(r.status != 0)
-            #expect(!r.stderr.contains("/bin/sync") && !r.stderr.contains("/bin/mv"))
-        }
     }
 
-    func traceRun(flush: Bool) throws -> ScriptResult {
-        let dir = try makeTempDir("script")
+    func traceRun(flush: Bool, in folder: URL? = nil, source: String = ApplyScript.source) throws -> ScriptResult {
+        let dir = try folder ?? makeTempDir("script")
         let hosts = try makeHostsFile(in: dir, old)
         let content = dir.appendingPathComponent("content")
         try Data(new.utf8).write(to: content)
-        let r = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: sha256Hex(old), expectedNew: sha256Hex(new), flush: flush, xtrace: true)
+        let r = try runApplyScript(target: hosts, contentFile: content, expectedCurrent: sha256Hex(old), expectedNew: sha256Hex(new),
+                                   flush: flush, xtrace: true, source: source)
         #expect(try readText(hosts) == new)
         return r
     }

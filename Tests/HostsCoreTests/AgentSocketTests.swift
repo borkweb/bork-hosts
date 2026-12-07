@@ -6,9 +6,11 @@ import Testing
 func shortSocketPath() throws -> String {
     let dir = "/tmp/bk-\(UUID().uuidString.prefix(8))"
     try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    Scratch.current?.add(folder: URL(fileURLWithPath: dir))
     return dir + "/a.sock"
 }
 
+@Suite(.cleansUpScratch)
 struct AgentSocketTests {
     func echo() -> AgentSocketServer.Handler {
         { request in AgentResponse(ok: true, message: "got \(request.cmd) \(request.name ?? "")") }
@@ -30,6 +32,17 @@ struct AgentSocketTests {
         defer { server.stop() }
         let mode = try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
+    }
+
+    /// The socket's folder is created by the server itself, private to the user (the safety model says 0600 in 0700).
+    @Test func theServerCreatesItsFolderPrivateToTheUser() throws {
+        let parent = URL(fileURLWithPath: try shortSocketPath()).deletingLastPathComponent()
+        let folder = parent.appendingPathComponent("s")
+        let server = AgentSocketServer(path: folder.appendingPathComponent("a.sock").path, handler: echo())
+        try server.start()
+        defer { server.stop() }
+        let mode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+        #expect(mode == 0o700)
     }
 
     @Test func aStaleSocketFileIsReplaced() async throws {

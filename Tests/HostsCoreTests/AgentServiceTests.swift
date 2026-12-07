@@ -3,6 +3,7 @@ import Testing
 @testable import HostsCore
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct AgentServiceTests {
     let main = HostGroup(name: "sandbox", lines: [HostLine(ip: "10.0.0.1", hostname: "a.example.com")])
     let api = HostGroup(name: "sandbox api", lines: [HostLine(ip: "10.0.0.1", hostname: "api.example.com")])
@@ -21,10 +22,7 @@ struct AgentServiceTests {
         let model = AppModel(service: env.service, store: env.store)
         await model.reload()
         let log = EventLog()
-        let suite = "bork-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        let controller = SandboxController(model: model, network: network?(log) ?? FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: defaults)
+        let controller = SandboxController(model: model, network: network?(log) ?? FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: makeDefaults())
         controller.preferences.enabled = true
         return Rig(service: AgentService(model: model, sandbox: controller), model: model, controller: controller, log: log, env: env)
     }
@@ -81,6 +79,17 @@ struct AgentServiceTests {
     @Test func theCommandListHasNoWayToAddEditOrDelete() {
         let names = Set(AgentCommand.allCases.map(\.rawValue))
         #expect(names == ["status", "groups", "sandbox", "group", "line"])
+    }
+
+    /// The other way to widen the protocol is a new request field (an action, an IP, a command). Any new key needs a
+    /// design discussion first, so it must fail here.
+    @Test func theRequestCarriesOnlyTheseFields() throws {
+        let fields: Set<String> = ["cmd", "enable", "name", "host", "group", "includeAPI"]
+        // Every stored property, set or not, so a new optional field cannot hide by being nil.
+        #expect(Set(Mirror(reflecting: AgentRequest(cmd: "status")).children.compactMap(\.label)) == fields)
+        let full = AgentRequest(cmd: "line", enable: true, name: "n", host: "h", group: "g", includeAPI: false)
+        let object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(full)) as? [String: Any])
+        #expect(Set(object.keys) == fields, "the wire names match the fields")
     }
 
     // MARK: Groups and lines
@@ -171,7 +180,8 @@ struct AgentServiceTests {
         #expect(response.steps?.first { $0.status == "failed" }?.detail == "boom")
     }
 
-    @Test func aSecondSandboxRunIsRefusedWhileOneRuns() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aSecondSandboxRunIsRefusedWhileOneRuns() async throws {
         let gate = Gate()
         let r = try await rig(writer: { url, dir in GatedWriter(inner: LocalScriptWriter(target: url, tempDirectory: dir), gate: gate) })
         let first = Task { await r.service.handle(AgentRequest(cmd: "sandbox", enable: true)) }

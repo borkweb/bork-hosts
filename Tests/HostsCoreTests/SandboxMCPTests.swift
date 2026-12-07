@@ -38,10 +38,10 @@ struct MCPRouteTests {
     }
 
     @Test func badVariableNamesAreRefused() {
-        #expect(throws: (any Error).self) { try MCPRoute.parse("a=1BAD") }
-        #expect(throws: (any Error).self) { try MCPRoute.parse("a=") }
-        #expect(throws: (any Error).self) { try MCPRoute.parse("a=HAS SPACE") }
-        #expect(throws: (any Error).self) { try MCPRoute.parse("=SOCKS_PROXY") }
+        #expect(throws: MCPRoute.Invalid.self) { try MCPRoute.parse("a=1BAD") }
+        #expect(throws: MCPRoute.Invalid.self) { try MCPRoute.parse("a=") }
+        #expect(throws: MCPRoute.Invalid.self) { try MCPRoute.parse("a=HAS SPACE") }
+        #expect(throws: MCPRoute.Invalid.self) { try MCPRoute.parse("=SOCKS_PROXY") }
     }
 }
 
@@ -120,8 +120,10 @@ struct ClaudeConfigTests {
     }
 
     @Test func aFileThatIsNotAnObjectOrNotJsonThrows() {
-        #expect(throws: (any Error).self) { try ClaudeConfig.apply(.on, routes: routes, proxyURL: proxy, to: Data("[1]".utf8)) }
-        #expect(throws: (any Error).self) { try ClaudeConfig.apply(.on, routes: routes, proxyURL: proxy, to: Data("nope".utf8)) }
+        #expect(throws: ClaudeConfig.Invalid.self) { try ClaudeConfig.apply(.on, routes: routes, proxyURL: proxy, to: Data("[1]".utf8)) }
+        #expect(throws: CocoaError.self, "the JSON parser's own error") {
+            try ClaudeConfig.apply(.on, routes: routes, proxyURL: proxy, to: Data("nope".utf8))
+        }
     }
 
     @Test func slashesAndNonAsciiSurviveTheRoundTrip() throws {
@@ -351,8 +353,8 @@ struct TOMLConfigTests {
     }
 
     @Test func dottedEnvKeysAndMultiLineValuesAreRefusedNotGuessed() {
-        #expect(throws: (any Error).self) { try run(.on, socks, "[mcp_servers.srv]\ncommand = \"x\"\nenv.A = \"1\"\n") }
-        #expect(throws: (any Error).self) { try run(.on, socks, "[mcp_servers.srv]\ncommand = \"x\"\nenv = someday\n") }
+        #expect(throws: TOMLConfig.Invalid.self) { try run(.on, socks, "[mcp_servers.srv]\ncommand = \"x\"\nenv.A = \"1\"\n") }
+        #expect(throws: TOMLConfig.Invalid.self) { try run(.on, socks, "[mcp_servers.srv]\ncommand = \"x\"\nenv = someday\n") }
     }
 
     @Test func otherServersAndTheRestOfTheFileAreUntouched() throws {
@@ -367,21 +369,21 @@ struct SandboxValidationExtraTests {
     @Test func theProxyMustBeSocks5WithAHostAndPort() throws {
         #expect(try SandboxValidation.proxyURL("socks5://127.0.0.1:8080").hostPort == "127.0.0.1:8080")
         for bad in ["socks5h://127.0.0.1:8080", "socks5://a\"b:1", "socks5://a\\b:1", "http://127.0.0.1:8080", "socks5://127.0.0.1", "socks5://:8080", "socks5://h:0", "socks5://h:99999", "", "socks5://a b:1"] {
-            #expect(throws: (any Error).self, "\(bad)") { try SandboxValidation.proxyURL(bad) }
+            #expect(throws: SandboxValidation.Invalid.self, "\(bad)") { try SandboxValidation.proxyURL(bad) }
         }
     }
 
     @Test func theSshHostCannotBeReadAsAnOption() throws {
         #expect(try SandboxValidation.sshHost(" me@box.example ") == "me@box.example")
         for bad in ["-oProxyCommand=x", "", "a b", "a\nb"] {
-            #expect(throws: (any Error).self, "\(bad)") { try SandboxValidation.sshHost(bad) }
+            #expect(throws: SandboxValidation.Invalid.self, "\(bad)") { try SandboxValidation.sshHost(bad) }
         }
     }
 
     @Test func theRemoteCommandMayHaveSpacesButNotNewlines() throws {
         #expect(try SandboxValidation.remoteCommand("cd /srv/app && bin/enable") == "cd /srv/app && bin/enable")
-        #expect(throws: (any Error).self) { try SandboxValidation.remoteCommand("a\nb") }
-        #expect(throws: (any Error).self) { try SandboxValidation.remoteCommand("  ") }
+        #expect(throws: SandboxValidation.Invalid.self) { try SandboxValidation.remoteCommand("a\nb") }
+        #expect(throws: SandboxValidation.Invalid.self) { try SandboxValidation.remoteCommand("  ") }
     }
 }
 

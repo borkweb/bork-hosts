@@ -24,47 +24,32 @@ struct HostsDocumentTests {
         #expect(HostsDocument(s).text == s)
     }
 
-    @Test func stateOnForActiveLine() {
-        let d = HostsDocument(blk("192.0.2.10 example.com\n"))
-        #expect(d.state(of: HostLine(ip: "192.0.2.10", hostname: "example.com")) == .on)
+    struct StateRow: CustomTestStringConvertible, Sendable {
+        let name: String
+        let interior: String
+        let ip: String
+        let hostname: String
+        let expected: LineState
+        var testDescription: String { name }
     }
 
-    @Test(arguments: ["# 192.0.2.10 example.com\n", "#192.0.2.10\texample.com\n"])
-    func stateOffForCommentedLine(_ s: String) {
-        #expect(HostsDocument(blk(s)).state(of: HostLine(ip: "192.0.2.10", hostname: "example.com")) == .off)
-    }
+    static let stateRows: [StateRow] = [
+        StateRow(name: "active line is on", interior: "192.0.2.10 example.com\n", ip: "192.0.2.10", hostname: "example.com", expected: .on),
+        StateRow(name: "commented line is off", interior: "# 192.0.2.10 example.com\n", ip: "192.0.2.10", hostname: "example.com", expected: .off),
+        StateRow(name: "tight comment with tab is off", interior: "#192.0.2.10\texample.com\n", ip: "192.0.2.10", hostname: "example.com", expected: .off),
+        StateRow(name: "absent line is missing", interior: "127.0.0.1 localhost\n", ip: "192.0.2.10", hostname: "example.com", expected: .missing),
+        StateRow(name: "hostname match ignores case", interior: "192.0.2.10 Example.COM\n", ip: "192.0.2.10", hostname: "example.com", expected: .on),
+        StateRow(name: "multi-hostname line never matches", interior: "192.0.2.10 a.com b.com\n", ip: "192.0.2.10", hostname: "a.com", expected: .missing),
+        StateRow(name: "IPv6 matches", interior: "::1 localhost\n", ip: "::1", hostname: "localhost", expected: .on),
+        StateRow(name: "IPv6 case is one identity", interior: "FE80::1 a.com\n", ip: "fe80::1", hostname: "a.com", expected: .on),
+        StateRow(name: "prose comment does not match", interior: "# 192.0.2.10 is the sandbox\n", ip: "192.0.2.10", hostname: "is", expected: .missing),
+        StateRow(name: "enabled copy beats commented copy", interior: "# 1.1.1.1 a\n1.1.1.1 a\n", ip: "1.1.1.1", hostname: "a", expected: .on),
+        StateRow(name: "same hostname, other IP is missing", interior: "1.1.1.2 a\n", ip: "1.1.1.1", hostname: "a", expected: .missing),
+    ]
 
-    @Test func stateMissing() {
-        #expect(HostsDocument(blk("127.0.0.1 localhost\n")).state(of: HostLine(ip: "192.0.2.10", hostname: "example.com")) == .missing)
-    }
-
-    @Test func caseInsensitiveMatch() {
-        #expect(HostsDocument(blk("192.0.2.10 Example.COM\n")).state(of: HostLine(ip: "192.0.2.10", hostname: "example.com")) == .on)
-    }
-
-    @Test func multiHostnameFileLineNeverMatches() {
-        #expect(HostsDocument(blk("192.0.2.10 a.com b.com\n")).state(of: HostLine(ip: "192.0.2.10", hostname: "a.com")) == .missing)
-    }
-
-    @Test func ipv6Matches() {
-        #expect(HostsDocument(blk("::1 localhost\n")).state(of: HostLine(ip: "::1", hostname: "localhost")) == .on)
-    }
-
-    @Test func ipv6CaseIsOneIdentity() {
-        let d = HostsDocument(blk("FE80::1 a.com\n"))
-        #expect(d.state(of: HostLine(ip: "fe80::1", hostname: "a.com")) == .on)
-    }
-
-    @Test func proseCommentDoesNotMatch() {
-        #expect(HostsDocument(blk("# 192.0.2.10 is the sandbox\n")).state(of: HostLine(ip: "192.0.2.10", hostname: "is")) == .missing)
-    }
-
-    @Test func duplicateEnabledAndCommentedCopies() {
-        #expect(HostsDocument(blk("# 1.1.1.1 a\n1.1.1.1 a\n")).state(of: HostLine(ip: "1.1.1.1", hostname: "a")) == .on)
-    }
-
-    @Test func differentIPSameHostnameIsMissing() {
-        #expect(HostsDocument(blk("1.1.1.2 a\n")).state(of: HostLine(ip: "1.1.1.1", hostname: "a")) == .missing)
+    @Test(arguments: stateRows)
+    func stateTable(_ row: StateRow) {
+        #expect(HostsDocument(blk(row.interior)).state(of: HostLine(ip: row.ip, hostname: row.hostname)) == row.expected)
     }
 
     @Test(arguments: [

@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import HostsCore
 
+@Suite(.cleansUpScratch)
 struct GroupStoreTests {
     @Test func loadMissingFileReturnsEmptyAndCreatesNothing() throws {
         let dir = try makeTempDir()
@@ -29,12 +30,17 @@ struct GroupStoreTests {
         #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("a/b/c/groups.json").path))
     }
 
-    @Test func saveIsAtomic() throws {
+    /// An atomic save writes a new file and renames it over the old one, so a crash never leaves half a file. The
+    /// rename is visible as a new inode; an in-place write keeps the old one.
+    @Test func saveReplacesTheFileRatherThanRewritingIt() throws {
         let dir = try makeTempDir()
-        let store = GroupStore(fileURL: dir.appendingPathComponent("groups.json"))
+        let url = dir.appendingPathComponent("groups.json")
+        let store = GroupStore(fileURL: url)
         try store.save([HostGroup(name: "A", lines: [])])
-        let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        #expect(names == ["groups.json"])
+        let before = try fileInode(url)
+        try store.save([HostGroup(name: "B", lines: [])])
+        #expect(try fileInode(url) != before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["groups.json"], "no temp file is left behind")
     }
 
     @Test func loadCorruptJSONThrowsAndLeavesFile() throws {
@@ -42,7 +48,7 @@ struct GroupStoreTests {
         let url = dir.appendingPathComponent("groups.json")
         let junk = Data("{not json".utf8)
         try junk.write(to: url)
-        #expect(throws: (any Error).self) { try GroupStore(fileURL: url).load() }
+        #expect(throws: DecodingError.self) { try GroupStore(fileURL: url).load() }
         #expect(try Data(contentsOf: url) == junk)
     }
 

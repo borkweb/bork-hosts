@@ -43,25 +43,7 @@ struct HostsDocumentMutationTests {
             == "127.0.0.1 localhost\n" + blk("2.2.2.2 b\n1.1.1.1 a\n"))
     }
 
-    @Test func enableMissingCreatesBlockAtEndRepairingTheFinalNewline() {
-        #expect(apply("127.0.0.1 localhost\n") { $0.setEnabled(a, true) } == "127.0.0.1 localhost\n\n" + blk("1.1.1.1 a\n"))
-        #expect(apply("127.0.0.1 localhost") { $0.setEnabled(a, true) } == "127.0.0.1 localhost\n\n" + blk("1.1.1.1 a\n"))
-    }
-
-    @Test func createUsesCRLFWhenFileUsesCRLF() {
-        #expect(apply("127.0.0.1 localhost\r\n") { $0.setEnabled(a, true) }
-            == "127.0.0.1 localhost\r\n\r\n" + blk("1.1.1.1 a\r\n", nl: "\r\n"))
-        #expect(apply("127.0.0.1 localhost") { $0.setEnabled(a, true) } == "127.0.0.1 localhost\n\n" + blk("1.1.1.1 a\n"))
-    }
-
-    @Test func createInEmptyFile() {
-        #expect(apply("") { $0.setEnabled(a, true) } == blk("1.1.1.1 a\n"))
-    }
-
-    @Test func disableMissingIsNoOp() {
-        #expect(apply("127.0.0.1 localhost\n") { $0.setEnabled(a, false) } == "127.0.0.1 localhost\n")
-        #expect(apply(blk()) { $0.setEnabled(a, false) } == blk())
-    }
+    // Creating the block (final newline, CRLF, empty file) is `ManagedBlockDocumentTests.createBlockTable`.
 
     @Test func disableCommentsEveryEnabledCopy() {
         #expect(apply(blk("1.1.1.1 a\nx\n1.1.1.1 A\n")) { $0.setEnabled(a, false) } == blk("# 1.1.1.1 a\nx\n# 1.1.1.1 A\n"))

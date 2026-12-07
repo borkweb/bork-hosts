@@ -2,13 +2,9 @@ import Foundation
 import Testing
 @testable import HostsCore
 
+@Suite(.cleansUpScratch)
 struct SandboxPreferencesTests {
-    func freshDefaults() -> UserDefaults {
-        let suite = "bork-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        return defaults
-    }
+    func freshDefaults() -> UserDefaults { makeDefaults() }
 
     @Test func aFreshInstallHasTheSandboxOffWithGenericGroupNamesAndEverythingElseBlank() {
         let p = SandboxPreferences.load(from: freshDefaults())
@@ -66,7 +62,7 @@ struct SandboxPreferencesTests {
         p.networkService = " Ethernet "
         #expect(try p.resolvedNetworkService() == "Ethernet")
         p.networkService = ""
-        #expect(throws: (any Error).self) { try p.resolvedNetworkService() }
+        #expect(throws: MissingNetworkService.self) { try p.resolvedNetworkService() }
     }
 }
 
@@ -118,6 +114,7 @@ struct SandboxNetworkValidationTests {
 }
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct SandboxCustomGroupTests {
     @Test func theSwitchActsOnTheGroupsNamedInSettings() async throws {
         let main = HostGroup(name: "staging", lines: [HostLine(ip: "10.0.0.1", hostname: "a.example.com")])
@@ -126,9 +123,7 @@ struct SandboxCustomGroupTests {
         let model = AppModel(service: env.service, store: env.store)
         await model.reload()
         let log = EventLog()
-        let suite = "bork-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = makeDefaults()
         let controller = SandboxController(model: model, network: FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: defaults)
         controller.preferences.mainGroup = "Staging"
         controller.preferences.apiGroup = "staging api"

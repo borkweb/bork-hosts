@@ -66,6 +66,16 @@ struct SandboxSettingsFileTests {
         #expect(try read(try SandboxSettingsFile.export(configured(), includeAPI: true), current: off).preferences.enabled == false)
     }
 
+    /// An exported file never has `enabled`, so the test above cannot see a reader that would honor one. A file made
+    /// by hand must not be able to turn the feature on either.
+    @Test func aHandMadeFileWithEnabledTrueCannotTurnTheSandboxOn() throws {
+        var current = SandboxPreferences()
+        current.enabled = false
+        let imported = try read(try file(["enabled": true, "mainGroup": "theirs"]), current: current)
+        #expect(imported.preferences.enabled == false)
+        #expect(imported.changes.map(\.label) == ["Main group"], "the on/off choice is not a change an import can make")
+    }
+
     // MARK: Partial and tolerant
 
     @Test func fieldsLeftOutKeepTheirCurrentValueAndUnknownFieldsAreIgnored() throws {
@@ -166,14 +176,13 @@ struct SandboxSettingsFileTests {
 }
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct SandboxControllerImportTests {
     func controller() async throws -> (SandboxController, UserDefaults) {
         let env = try makeEnv(groups: [])
         let model = AppModel(service: env.service, store: env.store)
         await model.reload()
-        let suite = "bork-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
+        let defaults = makeDefaults()
         let log = EventLog()
         return (SandboxController(model: model, network: FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: defaults), defaults)
     }

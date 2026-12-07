@@ -4,20 +4,23 @@ import Testing
 
 /// The same path the command-line tool takes: client, socket, service, model, hosts file.
 @MainActor
+@Suite(.cleansUpScratch)
 struct AgentEndToEndTests {
+    func agent(_ env: ModelEnv, log: EventLog) async -> (AgentService, AppModel) {
+        let model = AppModel(service: env.service, store: env.store)
+        await model.reload()
+        let controller = SandboxController(model: model, network: FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: makeDefaults())
+        controller.preferences.enabled = true
+        return (AgentService(model: model, sandbox: controller), model)
+    }
+
     @Test func aGroupToggleSentOverTheSocketChangesTheHostsFile() async throws {
         let group = HostGroup(name: "sandbox", lines: [HostLine(ip: "10.0.0.1", hostname: "a.example.com")])
         let api = HostGroup(name: "sandbox api", lines: [HostLine(ip: "10.0.0.1", hostname: "api.example.com")])
-        let env = try makeEnv(groups: [group, api])
-        let model = AppModel(service: env.service, store: env.store)
-        await model.reload()
+        // The real apply script, so this run goes all the way through the shell write.
+        let env = try makeEnv(writer: { url, dir in LocalScriptWriter(target: url, tempDirectory: dir) }, groups: [group, api])
         let log = EventLog()
-        let suite = "bork-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        let controller = SandboxController(model: model, network: FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: defaults)
-        controller.preferences.enabled = true
-        let agent = AgentService(model: model, sandbox: controller)
+        let (agent, _) = await agent(env, log: log)
 
         let path = try shortSocketPath()
         let server = AgentSocketServer(path: path) { request in await agent.handle(request) }
@@ -41,15 +44,7 @@ struct AgentEndToEndTests {
     @Test func anAddRequestSentOverTheSocketIsRefusedAndChangesNothing() async throws {
         let group = HostGroup(name: "g", lines: [HostLine(ip: "10.0.0.1", hostname: "a.example.com")])
         let env = try makeEnv(groups: [group])
-        let model = AppModel(service: env.service, store: env.store)
-        await model.reload()
-        let log = EventLog()
-        let suite = "bork-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        let controller = SandboxController(model: model, network: FakeNetwork(log: log), browser: FakeBrowser(log: log), defaults: defaults)
-        controller.preferences.enabled = true
-        let agent = AgentService(model: model, sandbox: controller)
+        let (agent, model) = await agent(env, log: EventLog())
         let path = try shortSocketPath()
         let server = AgentSocketServer(path: path) { request in await agent.handle(request) }
         try server.start()

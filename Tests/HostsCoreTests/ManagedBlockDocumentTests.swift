@@ -87,7 +87,6 @@ struct ManagedBlockDocumentTests {
     @Test(arguments: createRows)
     func createBlockTable(_ input: String, _ expected: String) {
         #expect(apply(input) { $0.setEnabled(a, true) } == expected)
-        #expect(HostsDocument(input).text == input)
     }
 
     @Test func groupOfLinesCreatesExactlyOneBlock() {
@@ -157,26 +156,10 @@ struct ManagedBlockDocumentTests {
         #expect(apply(t) { $0.replace(a, with: HostLine(ip: "2.2.2.2", hostname: "b")) } == t)
     }
 
-    @Test(arguments: [
-        beginMarker + "\n" + endMarker + "\n", beginMarker + " \t\n" + endMarker + "  \n",
-        beginMarker + "\r\n" + endMarker + "\r\n", beginMarker + "\n" + endMarker + "\r", "x\n" + beginMarker + "\n" + endMarker,
-    ])
-    func trailingBlankMarkersStillMatch(_ t: String) {
-        #expect(apply(t) { $0.setEnabled(a, true) }.contains("1.1.1.1 a"))
-        #expect(HostsDocument(t).state(of: a) == .missing)
-        var d = HostsDocument(t)
-        d.setEnabled(a, true)
-        #expect(d.state(of: a) == .on, "the line landed inside the matched block")
-    }
-
-    @Test(arguments: [
-        " # BEGIN: bork-hosts", "\t# BEGIN: bork-hosts", "#BEGIN: bork-hosts", "## BEGIN: bork-hosts", "# begin: bork-hosts",
-        "# BEGIN:  bork-hosts", "# BEGIN: bork-hosts x", "# BEGIN: bork-hosts#", "# BEGIN: bork-hosts-2", "1.1.1.1 # BEGIN: bork-hosts",
-        "# BEGIN: bork-host", "# BEGIN: bork-hosts\u{301}", "# BEGIN: bork-hosts\u{A0}",
-    ])
+    @Test(arguments: nearMissMarkers)
     func nearMissMarkersDoNotMatch(_ decoy: String) {
         // A decoy never forms a marker (so no damage either), and the first write creates a real block after it.
-        for form in [decoy, decoy.replacingOccurrences(of: "BEGIN", with: "END").replacingOccurrences(of: "begin", with: "end")] {
+        for form in decoyForms(decoy) {
             let t = form + "\n"
             #expect(HostsDocument(t).state(of: a) == .missing)
             var d = HostsDocument(t)

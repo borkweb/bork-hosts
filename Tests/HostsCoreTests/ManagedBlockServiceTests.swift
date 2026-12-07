@@ -3,6 +3,7 @@ import Testing
 @testable import HostsCore
 
 /// The service backstop: every byte before BEGIN and after END survives, or the old file is an exact prefix.
+@Suite(.cleansUpScratch)
 struct ManagedBlockServiceTests {
     let x = HostLine(ip: "10.0.0.1", hostname: "x.com")
     let y = HostLine(ip: "10.0.0.2", hostname: "y.com")
@@ -153,15 +154,18 @@ struct ManagedBlockServiceTests {
         #expect(try readText(hostsURL) == "# 127.0.0.1 localhost\n")
     }
 
+    /// The only localhost line sits inside the block, so a block edit can turn it off and the backstop passes; only
+    /// the localhost guard stops this write.
     @Test func disablingTheOnlyLocalhostIsStillRefused() async throws {
         let dir = try makeTempDir("conf")
         let w = FakeWriter()
-        let text = "127.0.0.1 localhost\n" + blk("10.0.0.1 x.com\n")
-        let (svc, _, backups) = try makeService(dir, hosts: text, writer: w)
-        await #expect(throws: HostsServiceError.self) {
-            try await svc.apply { $0 = HostsDocument("# 127.0.0.1 localhost\n" + blk("10.0.0.1 x.com\n")) }
+        let text = "# banner\n" + blk("127.0.0.1 localhost\n")
+        let (svc, hostsURL, backups) = try makeService(dir, hosts: text, writer: w)
+        await #expect(throws: HostsServiceError.missingLocalhost) {
+            try await svc.apply { $0.setEnabled(HostLine(ip: "127.0.0.1", hostname: "localhost"), false) }
         }
         #expect(w.calls.isEmpty && backupNames(backups).isEmpty)
+        #expect(try readText(hostsURL) == text)
     }
 
     @Test func damageIsReportedBeforeMissingLocalhost() async throws {
@@ -228,7 +232,7 @@ struct ManagedBlockServiceTests {
     // MARK: Real shapes through the shell path
 
     /// The text of a hosts file the real-shape rows can use, or nil when it is unreadable, empty, not plain
-    /// UTF-8, holds a NUL byte, or has damaged markers. Matt's real file may change; this never fails a run.
+    /// UTF-8, holds a NUL byte, or has damaged markers. The machine's real file may change; this never fails a run.
     static func usableHostsText(_ data: Data?) -> String? {
         guard let data, !data.isEmpty, !data.contains(0), let text = String(data: data, encoding: .utf8),
               Data(text.utf8) == data, HostsDocument(text).blockDamage == nil else { return nil }

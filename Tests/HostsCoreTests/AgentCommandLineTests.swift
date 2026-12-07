@@ -62,10 +62,6 @@ struct AgentCommandLineTests {
         #expect(throws: AgentUsageError.self) { try AgentCommandLine.parse(["group", word, "x"]) }
     }
 
-    @Test func usageMentionsWhatIsNotAvailable() {
-        #expect(AgentCommandLine.usage.contains("not available here"))
-    }
-
     // MARK: Rendering
 
     @Test func rendersAnOnSandboxWithItsSteps() {

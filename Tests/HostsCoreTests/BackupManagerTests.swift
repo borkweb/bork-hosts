@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import HostsCore
 
+@Suite(.cleansUpScratch)
 struct BackupManagerTests {
     @Test func createsTimestampedCopyInNewDirectory() throws {
         let dir = try makeTempDir("backup").appendingPathComponent("not/yet/there")

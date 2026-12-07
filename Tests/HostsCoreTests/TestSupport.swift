@@ -1,10 +1,80 @@
 import Foundation
+import Testing
 @testable import HostsCore
+
+/// Temp folders and `UserDefaults` suites a test made, removed when its scope ends. One per scope, so parallel tests
+/// never share one.
+final class Scratch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var folders: [URL] = []
+    private var suites: [String] = []
+
+    @TaskLocal static var current: Scratch?
+
+    func add(folder: URL) { lock.lock(); folders.append(folder); lock.unlock() }
+    func add(suite: String) { lock.lock(); suites.append(suite); lock.unlock() }
+
+    func cleanUp() {
+        lock.lock()
+        let (f, s) = (folders, suites)
+        folders = []
+        suites = []
+        lock.unlock()
+        let preferences = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences")
+        for suite in s {
+            // Removing the domain leaves an empty plist behind, so the file goes too.
+            let defaults = UserDefaults(suiteName: suite)
+            defaults?.removePersistentDomain(forName: suite)
+            defaults?.synchronize()
+            try? FileManager.default.removeItem(at: preferences.appendingPathComponent(suite + ".plist"))
+        }
+        for folder in f {
+            // A test may leave a folder read-only; make it removable first.
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+}
+
+/// Removes what `makeTempDir`, `shortSocketPath` and `makeDefaults` made once each test case ends.
+/// Without trait scoping (compilers before Swift 6.1) it does nothing and the files stay, as before.
+struct ScratchCleanup: SuiteTrait, TestTrait {
+    var isRecursive: Bool { true }
+}
+
+#if compiler(>=6.1)
+extension ScratchCleanup: TestScoping {
+    /// One scope per test case, never one around a whole suite, so a case's files go when that case ends.
+    func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? {
+        testCase == nil ? nil : self
+    }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
+        let scratch = Scratch()
+        defer { scratch.cleanUp() }
+        try await Scratch.$current.withValue(scratch) { try await function() }
+    }
+}
+#endif
+
+extension Trait where Self == ScratchCleanup {
+    static var cleansUpScratch: Self { ScratchCleanup() }
+}
 
 func makeTempDir(_ label: String = "t") throws -> URL {
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("bork-test-\(label)-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    Scratch.current?.add(folder: url)
     return url
+}
+
+/// A fresh, empty `UserDefaults` suite, never the real one. Removed after the test when the suite cleans up.
+func makeDefaults() -> UserDefaults {
+    let suite = "bork-test-\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suite)!
+    defaults.removePersistentDomain(forName: suite)
+    Scratch.current?.add(suite: suite)
+    return defaults
 }
 
 /// Creates a fake hosts file with the given mode and returns its URL.

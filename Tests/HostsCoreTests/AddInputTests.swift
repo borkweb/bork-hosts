@@ -31,7 +31,7 @@ struct AddInputTests {
         "1.1.1.1 " + String(repeating: "a.", count: 127) + "b",
     ])
     func rejectsMalformed(_ input: String) {
-        #expect(throws: AddInputError.self) { try parseAddInput(input) }
+        #expect(throws: AddInputError.invalidLine(number: 1, text: input)) { try parseAddInput(input) }
     }
 
     @Test func acceptsLongestHostnameAndIPv6() throws {

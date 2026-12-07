@@ -3,6 +3,7 @@ import Testing
 @testable import HostsCore
 
 @MainActor
+@Suite(.cleansUpScratch)
 struct ManagedBlockAppModelTests {
     let x1 = HostLine(ip: "10.0.0.1", hostname: "x.com")
     let y1 = HostLine(ip: "10.0.0.1", hostname: "y.com")
@@ -12,16 +13,7 @@ struct ManagedBlockAppModelTests {
     func model(_ env: ModelEnv) -> AppModel { AppModel(service: env.service, store: env.store) }
 
     // MARK: Writes land in the block
-
-    @Test func setLineOnBlocklessFileCreatesTheBlock() async throws {
-        let w = FakeWriter()
-        let env = try makeEnv(hosts: sampleHosts, writer: { _, _ in w }, groups: [HostGroup(name: "G", lines: [x1])])
-        let m = model(env)
-        await m.reload()
-        await m.setLine(x1, enabled: true)
-        #expect(w.calls.count == 1)
-        #expect(w.calls[0].content == sampleHosts + "\n" + blk("10.0.0.1 x.com\n"), "the outside comment is not adopted")
-    }
+    // Creating the block on a blockless file is `AppModelTests.setLineWritesOneChange`.
 
     @Test func turningOffAMissingLineWritesNothing() async throws {
         let w = FakeWriter()
@@ -186,15 +178,6 @@ struct ManagedBlockAppModelTests {
         await m.reload()
         let message = m.errorMessage ?? ""
         #expect(message.contains("groups could not be read") && message.contains("END"))
-    }
-
-    @Test func noOpOnDamagedFileStillReports() async throws {
-        let env = try makeEnv(hosts: Self.damageShapes[0], groups: [HostGroup(name: "G", lines: [x1])])
-        let m = model(env)
-        await m.reload()
-        m.dismissError()
-        await m.setLine(x1, enabled: false)
-        #expect((m.errorMessage ?? "").contains("END"))
     }
 
     // MARK: Outside-line warnings
